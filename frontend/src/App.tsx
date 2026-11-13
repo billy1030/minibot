@@ -2966,11 +2966,13 @@ export function App() {
       return cached.fullTranslatedText;
     }
 
-    // 🇭🇰 檢查是否本身已經係中文/廣東話：若是，完全無需翻譯，直接使用原文朗讀！
+    // 🇭🇰 檢查是否本身已經係純中文/廣東話：
+    // 只有在中文字元比例壓倒性佔優，且英文字詞極少時，才視為無需翻譯。
     const chineseChars = cleanText.match(/[\u4e00-\u9fa5]/g) || [];
     const englishWords = cleanText.match(/[a-zA-Z]{2,}/g) || [];
-    const englishCharCount = englishWords.reduce((acc, w) => acc + w.length, 0);
-    const isAlreadyChinese = chineseChars.length >= 15 && (chineseChars.length * 2 >= englishCharCount || chineseChars.length > 25);
+    // 若英文字詞 >= 2 個，或包含任何英文且中文偏少，皆必須執行廣東話轉譯；
+    // 只有中文 >= 10 字且英文字詞 < 2 個時，才視為已經係中文無需翻譯
+    const isAlreadyChinese = chineseChars.length >= 10 && englishWords.length < 2;
 
     if (isAlreadyChinese) {
       setActiveFloatingCantoneseMessageId(messageId);
@@ -3082,9 +3084,9 @@ export function App() {
           const currentSeg = englishSegments[i];
           let translatedSeg = currentSeg;
 
-          // 快速檢查：若該段落英文字詞少於 3 個，直接保留原文
+          // 若該段落含有英文字詞，執行口語粵語轉譯
           const segEnglishWords = currentSeg.match(/[a-zA-Z]{2,}/g) || [];
-          if (segEnglishWords.length >= 3) {
+          if (segEnglishWords.length >= 1) {
             try {
               const segController = new AbortController();
               const segTimeoutId = setTimeout(() => segController.abort(), 15000);
@@ -3452,11 +3454,9 @@ export function App() {
       } else {
         const chineseChars = cleanText.match(/[\u4e00-\u9fa5]/g) || [];
         const englishWords = cleanText.match(/[a-zA-Z]{2,}/g) || [];
-        const englishCharCount = englishWords.reduce((acc, w) => acc + w.length, 0);
-
-        // 如果中文字數充足（>= 15 粒，且中文字數相較英文字詞具備顯著比例或超過 25 粒），直接當作中文，免除翻譯！
-        const isAlreadyChinese = chineseChars.length >= 15 && (chineseChars.length * 2 >= englishCharCount || chineseChars.length > 25);
-        const isEnglishDominant = !isAlreadyChinese && englishWords.length >= 3 && (englishCharCount / Math.max(1, cleanText.length) > 0.35 || chineseChars.length < 15);
+        // 若英文字詞 >= 2 個，或包含任何英文且中文偏少，皆必須執行廣東話轉譯
+        const isAlreadyChinese = chineseChars.length >= 10 && englishWords.length < 2;
+        const isEnglishDominant = !isAlreadyChinese && (englishWords.length >= 1 || cleanText.length > 0);
 
         if (isEnglishDominant) {
           await translateMessageToCantonese(messageId, cleanText, {

@@ -1554,10 +1554,10 @@ app.post("/api/tts/translate-cantonese", requireAuth, async (req, res) => {
         });
       }
 
-      // Check if text has virtually no English words (< 3 English words)
+      // Check if text has virtually no English words (< 1 English word)
       const allText = inputSegments.join(" ");
       const englishWordMatches = allText.match(/[a-zA-Z]{2,}/g) || [];
-      if (englishWordMatches.length < 3) {
+      if (englishWordMatches.length === 0) {
         return res.json({
           success: true,
           translatedText: inputSegments.join("\n\n"),
