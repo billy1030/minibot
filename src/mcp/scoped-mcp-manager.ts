@@ -57,7 +57,11 @@ export class ScopedMCPManager {
     const configPath = this.getUserConfigPath(userNumber);
     if (!fs.existsSync(configPath)) return {};
     try {
-      const raw = fs.readFileSync(configPath, "utf-8");
+      let raw = fs.readFileSync(configPath, "utf-8");
+      // Strip UTF-8 BOM if present
+      if (raw.charCodeAt(0) === 0xfeff) {
+        raw = raw.slice(1);
+      }
       const parsed = JSON.parse(raw);
       return parsed.mcpServers || parsed || {};
     } catch (err) {
@@ -85,7 +89,11 @@ export class ScopedMCPManager {
     const configPath = this.getWorkspaceConfigPath(workspace, userNumber);
     if (!fs.existsSync(configPath)) return {};
     try {
-      const raw = fs.readFileSync(configPath, "utf-8");
+      let raw = fs.readFileSync(configPath, "utf-8");
+      // Strip UTF-8 BOM if present
+      if (raw.charCodeAt(0) === 0xfeff) {
+        raw = raw.slice(1);
+      }
       const parsed = JSON.parse(raw);
       return parsed.mcpServers || parsed || {};
     } catch (err) {
