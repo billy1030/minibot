@@ -84,7 +84,8 @@ import { ExportHtmlModal } from "./components/ExportHtmlModal";
 import { GitSyncModal } from "./components/GitSyncModal";
 import { ToolHubModal, type ToolItem, type SkillItem } from "./components/ToolHubModal";
 import { ModelSelectorModal, type LLMProfile } from "./components/ModelSelectorModal";
-import { Wrench } from "lucide-react";
+import { Wrench, BookOpen } from "lucide-react";
+import { sanitizeTextForTts } from "./utils/ttsSanitizer";
 
 interface SubAgentEvent {
   type: "subagent_start" | "subagent_step" | "subagent_tool_call" | "subagent_tool_result" | "subagent_complete" | "subagent_error";
@@ -558,6 +559,15 @@ export function App() {
       return saved !== null ? saved === "true" : false;
     } catch {
       return false;
+    }
+  });
+  // 📖 聖經經文讀法優化（如 1:12-15 自動讀成「一章 12 節至 15 節」）
+  const [ttsBibleMode, setTtsBibleMode] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem("minibot_tts_bible_mode");
+      return saved !== null ? saved === "true" : true;
+    } catch {
+      return true;
     }
   });
   // 🌐 粵語翻譯視覺化狀態（顯示對照卡片、段落切換、載入狀態）
@@ -2919,16 +2929,7 @@ export function App() {
     rawText: string,
     options?: { autoPlay?: boolean; targetStartChunkIndex?: number; forceShow?: boolean }
   ) => {
-    const cleanText = rawText
-      .replace(/<think>[\s\S]*?<\/think>/gi, "")
-      .replace(/```[\s\S]*?```/g, " [Code Block] ")
-      .replace(/`([^`]+)`/g, "$1")
-      .replace(/!\[.*?\]\(.*?\)/g, "")
-      .replace(/\[([^\]]+)\]\(.*?\)/g, "$1")
-      .replace(/[#*_\->~|]/g, " ")
-      .replace(/[ \t]+/g, " ")
-      .replace(/\n\s*\n+/g, "\n\n")
-      .trim();
+    const cleanText = sanitizeTextForTts(rawText, { bibleMode: ttsBibleMode, lang: ttsLang });
 
     if (!cleanText) return "";
 
@@ -3227,17 +3228,8 @@ export function App() {
         }
       }
 
-      // 2. 清理 Markdown 標記
-      const cleanText = textToExport
-        .replace(/<think>[\s\S]*?<\/think>/gi, "")
-        .replace(/```[\s\S]*?```/g, " [Code Block] ")
-        .replace(/`([^`]+)`/g, "$1")
-        .replace(/!\[.*?\]\(.*?\)/g, "")
-        .replace(/\[([^\]]+)\]\(.*?\)/g, "$1")
-        .replace(/[#*_\->~|]/g, " ")
-        .replace(/[ \t]+/g, " ")
-        .replace(/\n\s*\n+/g, "\n\n")
-        .trim();
+      // 2. 清理 HTML 與 Markdown 標記（並依設定格式化聖經經文）
+      const cleanText = sanitizeTextForTts(textToExport, { bibleMode: ttsBibleMode, lang: ttsLang });
 
       if (!cleanText) {
         showAlert("此訊息沒有可供匯出的語音文字內容。", "warning", "無法匯出");
@@ -3401,17 +3393,8 @@ export function App() {
     // Stop any previous playback completely
     stopTtsPlayback();
 
-    // Clean markdown, HTML and thinking tags to extract clean readable text
-    const cleanText = text
-      .replace(/<think>[\s\S]*?<\/think>/gi, "")
-      .replace(/```[\s\S]*?```/g, " [Code Block] ")
-      .replace(/`([^`]+)`/g, "$1")
-      .replace(/!\[.*?\]\(.*?\)/g, "")
-      .replace(/\[([^\]]+)\]\(.*?\)/g, "$1")
-      .replace(/[#*_\->~|]/g, " ")
-      .replace(/[ \t]+/g, " ")
-      .replace(/\n\s*\n+/g, "\n\n")
-      .trim();
+    // Clean markdown, HTML and thinking tags to extract clean readable text (plus optional Bible verse formatting)
+    const cleanText = sanitizeTextForTts(text, { bibleMode: ttsBibleMode, lang: ttsLang });
 
     // If AI is still streaming, prompt user to wait
     const targetMsg = messages.find((m) => m.id === messageId);
@@ -4184,16 +4167,13 @@ export function App() {
 
     if (!clickedSnippet || clickedSnippet.length < 2) return;
 
-    // Extract readable text from fullRawContent
-    const cleanFull = fullRawContent
-      .replace(/<think>[\s\S]*?<\/think>/gi, "")
-      .replace(/```[\s\S]*?```/g, " ")
-      .replace(/`([^`]+)`/g, "$1")
-      .replace(/!\[.*?\]\(.*?\)/g, "")
-      .replace(/\[([^\]]+)\]\(.*?\)/g, "$1")
-      .replace(/[#*_\->~|]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
+    // Extract readable text from fullRawContent (keep raw verse numbers here so coordinate matching stays exact;
+    // playCantoneseTts will apply Bible verse formatting when speaking)
+    const cleanFull = sanitizeTextForTts(fullRawContent, {
+      bibleMode: false,
+      lang: ttsLang,
+      codeBlockReplacement: " ",
+    }).replace(/\s+/g, " ").trim();
 
     // Find starting coordinate of clickedSnippet in cleanFull
     const targetQuery = clickedSnippet.replace(/[#*_\->~|]/g, " ").replace(/\s+/g, " ").trim().slice(0, 24);
@@ -5843,6 +5823,66 @@ export function App() {
                       {ttsLang === "cantonese" || ttsLang === "mandarin"
                         ? "關閉後（建議）轉譯將在背景靜默處理，不彈出中央遮罩阻擋對話視線"
                         : "When disabled (recommended), translation runs quietly in background without obscuring chat view"}
+                    </span>
+                  </div>
+
+                  {/* 📖 聖經經文讀法優化開關 (Bible Verse Reading Mode Toggle) */}
+                  <div
+                    onClick={() => {
+                      const next = !ttsBibleMode;
+                      setTtsBibleMode(next);
+                      try {
+                        localStorage.setItem("minibot_tts_bible_mode", String(next));
+                      } catch {}
+                    }}
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 4,
+                      background: ttsBibleMode ? "rgba(139, 92, 246, 0.12)" : "var(--bg-card)",
+                      padding: "8px 10px",
+                      borderRadius: 8,
+                      border: ttsBibleMode ? "1px solid #8b5cf6" : "1px solid var(--border-color)",
+                      cursor: "pointer",
+                      transition: "all 0.15s ease",
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <BookOpen size={13} color={ttsBibleMode ? "#8b5cf6" : "var(--text-muted)"} />
+                        <span style={{ fontSize: 11, fontWeight: 700, color: ttsBibleMode ? "#8b5cf6" : "var(--text-main)" }}>
+                          {ttsLang === "cantonese" || ttsLang === "mandarin" ? "聖經經文讀法優化" : "Bible Verse Reading Mode"}
+                        </span>
+                      </div>
+                      <div
+                        style={{
+                          width: 30,
+                          height: 16,
+                          borderRadius: 9999,
+                          background: ttsBibleMode ? "#8b5cf6" : "var(--border-color)",
+                          position: "relative",
+                          transition: "background 0.2s ease",
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: 12,
+                            height: 12,
+                            borderRadius: 9999,
+                            background: "#ffffff",
+                            position: "absolute",
+                            top: 2,
+                            left: ttsBibleMode ? 16 : 2,
+                            transition: "left 0.2s ease",
+                            boxShadow: "0 1px 2px rgba(0,0,0,0.3)",
+                          }}
+                        />
+                      </div>
+                    </div>
+                    <span style={{ fontSize: 10, color: "var(--text-muted)", lineHeight: 1.35 }}>
+                      {ttsLang === "cantonese" || ttsLang === "mandarin"
+                        ? "開啟後會將「1:12-15」讀成「一章 12 節至 15 節」，並自動避開時間與網址"
+                        : "Reads references like 1:12-15 as 'chapter 1 verses 12 to 15' while ignoring times & URLs"}
                     </span>
                   </div>
 
