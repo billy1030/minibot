@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from "react";
-import { Wrench, X, RefreshCw, Plus, Trash2, CheckCircle2, AlertCircle, Box, BookOpen, Code, Search, ChevronDown, ChevronRight, ToggleLeft, ToggleRight } from "lucide-react";
+import { Wrench, X, RefreshCw, Plus, Trash2, CheckCircle2, AlertCircle, Box, BookOpen, Code, Search, ChevronDown, ChevronRight, ToggleLeft, ToggleRight, Sparkles } from "lucide-react";
 
 export interface ToolItem {
   serverName: string;
@@ -41,6 +41,7 @@ interface ToolHubModalProps {
   onDeleteSkill?: (skillName: string) => Promise<{ success: boolean; error?: string }>;
   initialTab?: "installed" | "disabled_mcp" | "skills" | "install";
   onSkillsLoaded?: (skills: SkillItem[]) => void;
+  onOpenSkillLearn?: () => void;
 }
 
 export const ToolHubModal: React.FC<ToolHubModalProps> = ({
@@ -54,6 +55,7 @@ export const ToolHubModal: React.FC<ToolHubModalProps> = ({
   onDeleteSkill,
   initialTab = "installed",
   onSkillsLoaded,
+  onOpenSkillLearn,
 }) => {
   const [activeTab, setActiveTab] = useState<"installed" | "disabled_mcp" | "skills" | "install">(initialTab);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
@@ -1267,24 +1269,50 @@ export const ToolHubModal: React.FC<ToolHubModalProps> = ({
                     • {disabledSkills.length} Deactivated Skills • Injected dynamically when relevant user prompts match
                   </span>
                 </div>
-                <button
-                  onClick={() => setIsCreatingSkill(!isCreatingSkill)}
-                  style={{
-                    padding: "6px 12px",
-                    borderRadius: 6,
-                    border: "none",
-                    background: "var(--accent, #2563eb)",
-                    color: "#fff",
-                    fontSize: 12,
-                    fontWeight: 600,
-                    cursor: "pointer",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 6,
-                  }}
-                >
-                  <Plus size={13} /> {isCreatingSkill ? "Cancel" : "Add New Skill"}
-                </button>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  {onOpenSkillLearn && (
+                    <button
+                      onClick={() => {
+                        onClose();
+                        onOpenSkillLearn();
+                      }}
+                      title="從對話內容自動提煉可重用 Skill（需人手審批）"
+                      style={{
+                        padding: "6px 12px",
+                        borderRadius: 6,
+                        border: "none",
+                        background: "linear-gradient(135deg, #9333ea, #6366f1)",
+                        color: "#fff",
+                        fontSize: 12,
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                      }}
+                    >
+                      <Sparkles size={13} /> 從對話提煉
+                    </button>
+                  )}
+                  <button
+                    onClick={() => setIsCreatingSkill(!isCreatingSkill)}
+                    style={{
+                      padding: "6px 12px",
+                      borderRadius: 6,
+                      border: "none",
+                      background: "var(--accent, #2563eb)",
+                      color: "#fff",
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
+                    }}
+                  >
+                    <Plus size={13} /> {isCreatingSkill ? "Cancel" : "Add New Skill"}
+                  </button>
+                </div>
               </div>
 
               {isCreatingSkill && (

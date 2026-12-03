@@ -1237,6 +1237,7 @@ app.post("/api/skills/extract", requireAuth, async (req, res) => {
     const {
       workspace = "default",
       mode = "current",
+      userOnly = false,
       messages = [],
       userHint = "",
     } = req.body || {};
@@ -1245,6 +1246,7 @@ app.post("/api/skills/extract", requireAuth, async (req, res) => {
       workspace: String(workspace),
       userNumber,
       mode: mode === "workspace_recent" ? "workspace_recent" : "current",
+      userOnly: Boolean(userOnly),
       messages: Array.isArray(messages) ? messages : [],
       userHint: typeof userHint === "string" ? userHint : "",
       config,
@@ -1297,7 +1299,8 @@ app.post("/api/skills/review-decision", requireAuth, (req, res) => {
 
     const validScope: "workspace" | "user" | "global" =
       scope === "global" || scope === "user" || scope === "workspace" ? scope : "workspace";
-    const validKind: "skill" | "rule" = kind === "rule" ? "rule" : "skill";
+    const validKind: "skill" | "update_skill" | "rule" =
+      kind === "rule" ? "rule" : kind === "update_skill" ? "update_skill" : "skill";
 
     let filePath: string | undefined;
 
@@ -1331,7 +1334,7 @@ app.post("/api/skills/review-decision", requireAuth, (req, res) => {
       name: String(name),
       title: String(title || name),
       kind: validKind,
-      scope: validKind === "skill" ? validScope : undefined,
+      scope: validKind === "rule" ? undefined : validScope,
       decision,
       rationale: rationale ? String(rationale) : undefined,
     });

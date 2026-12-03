@@ -392,6 +392,17 @@ export function App() {
   const [showGitSyncModal, setShowGitSyncModal] = useState<boolean>(false);
   const [showToolHubModal, setShowToolHubModal] = useState<boolean>(false);
   const [showSkillLearnModal, setShowSkillLearnModal] = useState<boolean>(false);
+  const [skillReviewedMsgCountMap, setSkillReviewedMsgCountMap] = useState<Record<string, number>>({});
+  const currentLearnSessionKey = `${currentWorkspace}::${activeSessionFile || "__current__"}`;
+  const shouldShowLearnSkillNudge =
+    messages.length >= 6 && (skillReviewedMsgCountMap[currentLearnSessionKey] ?? 0) < messages.length;
+  const openSkillLearnModal = () => {
+    setSkillReviewedMsgCountMap((prev) => ({
+      ...prev,
+      [currentLearnSessionKey]: messages.length,
+    }));
+    setShowSkillLearnModal(true);
+  };
   const [activeToolsList, setActiveToolsList] = useState<ToolItem[]>([]);
   const [activeSkillsList, setActiveSkillsList] = useState<SkillItem[]>([]);
   const [activeDocHashes, setActiveDocHashes] = useState<string[]>([]);
@@ -5239,9 +5250,14 @@ export function App() {
 
             {/* ✨ Human-Triggered Skill Learning & Approval Button */}
             <button
-              onClick={() => setShowSkillLearnModal(true)}
-              title="從對話提煉可重用 Skill 或規則（人手審批後生效）"
+              onClick={openSkillLearnModal}
+              title={
+                shouldShowLearnSkillNudge
+                  ? "這段對話已有多輪互動，可能值得提煉成可重用 Skill（點擊審查，需人手批准）"
+                  : "從對話提煉可重用 Skill 或規則（人手審批後生效）"
+              }
               style={{
+                position: "relative",
                 height: 30,
                 padding: "0 9px",
                 borderRadius: 6,
@@ -5269,6 +5285,20 @@ export function App() {
             >
               <Sparkles size={13} />
               <span>Learn Skill</span>
+              {shouldShowLearnSkillNudge && (
+                <span
+                  style={{
+                    position: "absolute",
+                    top: -3,
+                    right: -3,
+                    width: 8,
+                    height: 8,
+                    borderRadius: "50%",
+                    background: "#a855f7",
+                    boxShadow: "0 0 0 2px var(--bg-primary), 0 0 8px rgba(168, 85, 247, 0.8)",
+                  }}
+                />
+              )}
             </button>
 
             {/* ⚙️ Parameters & AI Configuration Icon Button */}
@@ -11278,27 +11308,32 @@ export function App() {
                     border: "1px solid var(--border-color, #334155)",
                     borderRadius: 10,
                     boxShadow: "0 12px 30px rgba(0,0,0,0.4)",
-                    zIndex: 100,
-                    display: "flex",
-                    flexDirection: "column",
-                    padding: "6px",
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "6px 10px", borderBottom: "1px solid var(--border-color)", marginBottom: 4 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11.5, fontWeight: 700, color: "var(--accent, #0284c7)" }}>
-                      <Sparkles size={14} />
-                      <span>COMMANDS & SKILLS ({allEntries.length})</span>
-                      {query && (
-                        <span style={{ fontSize: 10.5, fontWeight: 600, color: "var(--text-muted)", marginLeft: 4 }}>
-                          Matching "{query}"
-                        </span>
-                      )}
+                      No skills or tools matching "<strong>{slashFilter}</strong>"
                     </div>
-                    <span style={{ fontSize: 10, color: "var(--text-muted)" }}>↑↓ Navigate • Enter / Tab Select • Esc Close</span>
-                  </div>
-
-                  {allEntries.length === 0 ? (
-                    <div style={{ padding: "16px", textAlign: "center", fontSize: 12, color: "var(--text-muted)" }}>
+                  ) : (
+                    allEntries.map((entry, idx) => {
+                      const isSelected = idx === slashSelectedIndex;
+                      return (
+                        <div
+                          key={entry.key}
+                          onClick={() => handleSelectSkillSlash(entry)}
+                          onMouseEnter={() => setSlashSelectedIndex(idx)}
+                          style={{
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 2,
+                            padding: "8px 12px",
+                            borderRadius: 6,
+                            background: isSelected ? "rgba(2, 132, 199, 0.15)" : "transparent",
+                            border: isSelected ? "1px solid rgba(2, 132, 199, 0.35)" : "1px solid transparent",
+                            cursor: "pointer",
+                            transition: "all 0.1s ease",
+                          }}
+                        >
+                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                            <span style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 700, color: isSelected ? "var(--accent, #0284c7)" : "var(--text-main)" }}>
+                              {entry.type === "tool" ? <Wrench size={12} style={{ opacity: 0.8 }} /> : <Sparkles size={12} style={{ opacity: 0.8 }} />}
+                              /{entry.name}
                             </span>
                             <span
                               style={{
@@ -12963,6 +12998,7 @@ export function App() {
         currentWorkspace={currentWorkspace}
         initialTab="installed"
         onSkillsLoaded={(skills) => setActiveSkillsList(skills)}
+        onOpenSkillLearn={openSkillLearnModal}
       />
 
       {/* ✨ Human-Triggered Skill Extraction & Approval Modal */}

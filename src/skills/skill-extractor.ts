@@ -6,7 +6,7 @@ import { LoopConfig } from "../config/schema.js";
 import { globalSkillManager } from "./skill-manager.js";
 
 export type SkillScope = "workspace" | "user" | "global";
-export type ProposalKind = "skill" | "rule";
+export type ProposalKind = "skill" | "update_skill" | "rule";
 
 export interface SkillProposal {
   id: string;
@@ -18,6 +18,8 @@ export interface SkillProposal {
   triggers: string[];
   rationale: string;
   content: string;
+  existingContent?: string;
+  existingScope?: SkillScope;
 }
 
 export interface ReviewHistoryEntry {
@@ -46,6 +48,7 @@ export interface ExtractSkillOptions {
   workspace: string;
   userNumber: string;
   mode: "current" | "workspace_recent";
+  userOnly?: boolean;
   messages?: ChatTurnInput[];
   userHint?: string;
   config: LoopConfig;
@@ -163,13 +166,28 @@ export function redactSensitiveText(text: string): string {
 }
 
 /**
+ * Extract only user turns from a saved markdown conversation log (prompt-injection safe mode)
+ */
+function extractUserTurnsFromMarkdown(raw: string): string {
+  const sections = raw.split(/(?=^#{2,3}\s+(?:User|Assistant|System|👤|🤖))/im);
+  const userParts: string[] = [];
+  for (const sec of sections) {
+    if (/^#{2,3}\s+(?:User|👤)/i.test(sec.trim())) {
+      userParts.push(sec.trim());
+    }
+  }
+  return userParts.length > 0 ? userParts.join("\n\n") : raw.slice(0, 2000);
+}
+
+/**
  * Gather recent conversation markdown logs from the workspace directory
  */
 function loadRecentWorkspaceTranscripts(
   workspace: string,
   userNumber: string,
   sinceIso?: string,
-  maxFiles: number = 5
+  maxFiles: number = 5,
+  userOnly: boolean = false
 ): { transcript: string; count: number } {
   const wsDir = getWorkspaceDir(workspace, "logs", userNumber);
   if (!fs.existsSync(wsDir)) return { transcript: "", count: 0 };
@@ -197,7 +215,8 @@ function loadRecentWorkspaceTranscripts(
   for (const f of selected) {
     try {
       const raw = fs.readFileSync(f.fullPath, "utf-8");
-      const cleaned = redactSensitiveText(raw).slice(0, 4500);
+      const filtered = userOnly ? extractUserTurnsFromMarkdown(raw) : raw;
+      const cleaned = redactSensitiveText(filtered).slice(0, 4500);
       chunks.push(`=== Session File: ${f.name} ===\n${cleaned}`);
     } catch {}
   }
@@ -211,18 +230,25 @@ function loadRecentWorkspaceTranscripts(
 /**
  * Format current active conversation messages into a clean transcript
  */
-function formatCurrentMessagesTranscript(messages: ChatTurnInput[]): string {
+function formatCurrentMessagesTranscript(messages: ChatTurnInput[], userOnly: boolean = false): string {
   const parts: string[] = [];
   for (const m of messages) {
     if (!m || !m.content) continue;
-    const roleLabel = m.role === "user" ? "USER" : "ASSISTANT";
+    const isUser = m.role === "user";
     const cleaned = redactSensitiveText(String(m.content)).trim();
     if (!cleaned) continue;
-    // Truncate very long individual assistant outputs to keep context focused
+
+    if (userOnly && !isUser) {
+      // In user-only safe mode, include only a brief 1-line assistant outcome marker to prevent injection/noise
+      const firstLine = cleaned.replace(/\s+/g, " ").slice(0, 160);
+      parts.push(`[ASSISTANT brief outcome]: ${firstLine}${cleaned.length > 160 ? "..." : ""}`);
+      continue;
+    }
+
+    const roleLabel = isUser ? "USER" : "ASSISTANT";
     const truncated = cleaned.length > 2500 ? cleaned.slice(0, 2500) + "\n...[truncated]" : cleaned;
     parts.push(`[${roleLabel}]\n${truncated}`);
   }
-  // Keep the most recent ~18,000 chars if conversation is huge
   const joined = parts.join("\n\n");
   return joined.length > 18000 ? joined.slice(joined.length - 18000) : joined;
 }
@@ -250,7 +276,7 @@ function parseJsonFromLlm(raw: string): any {
  * Analyze conversation(s) with LLM and propose reusable skills or AGENTS.md rules
  */
 export async function extractSkillProposals(options: ExtractSkillOptions): Promise<ExtractSkillResult> {
-  const { workspace, userNumber, mode, messages = [], userHint, config } = options;
+  const { workspace, userNumber, mode, userOnly = false, messages = [], userHint, config } = options;
 
   let transcript = "";
   let analyzedSources = 0;
@@ -258,11 +284,11 @@ export async function extractSkillProposals(options: ExtractSkillOptions): Promi
   const history = readReviewHistory(workspace, userNumber);
 
   if (mode === "workspace_recent") {
-    const loaded = loadRecentWorkspaceTranscripts(workspace, userNumber, history.lastReviewedAt, 5);
+    const loaded = loadRecentWorkspaceTranscripts(workspace, userNumber, history.lastReviewedAt, 5, userOnly);
     transcript = loaded.transcript;
     analyzedSources = loaded.count;
   } else {
-    transcript = formatCurrentMessagesTranscript(messages);
+    transcript = formatCurrentMessagesTranscript(messages, userOnly);
     analyzedSources = messages.length > 0 ? 1 : 0;
   }
 
@@ -276,6 +302,7 @@ export async function extractSkillProposals(options: ExtractSkillOptions): Promi
   }
 
   const existingSkills = globalSkillManager.listAvailableSkills(workspace, userNumber);
+  const existingSkillMap = new Map(existingSkills.map((s) => [s.name.toLowerCase(), s]));
   const existingSkillSummary = existingSkills
     .map((s) => `- ${s.name} (${s.scope}): ${s.description || "(no description)"}`)
     .join("\n");
@@ -286,12 +313,14 @@ export async function extractSkillProposals(options: ExtractSkillOptions): Promi
 
   const systemPrompt = `You are MiniBot's Skill & Rule Learning Reviewer.
 Your job is to inspect the provided conversation transcript and decide whether there is genuinely reusable procedural knowledge worth saving as:
-1. A reusable Skill ("kind": "skill") -> a structured SKILL.md with YAML frontmatter (name, description, triggers) and clear step-by-step instructions, pitfalls, and examples.
-2. A concise Long-Term Project Rule ("kind": "rule") -> a short behavioral directive (<= 400 characters) to append to AGENTS.md.
+1. A new reusable Skill ("kind": "skill") -> a structured SKILL.md with YAML frontmatter (name, description, triggers) and clear step-by-step instructions, pitfalls, and examples.
+2. An upgrade to an existing installed Skill ("kind": "update_skill") -> when the conversation uncovered important improvements, fixes, or new workflows for an ALREADY installed skill. Use the EXACT existing skill name and provide the complete updated SKILL.md content.
+3. A concise Long-Term Project Rule ("kind": "rule") -> a short behavioral directive (<= 400 characters) to append to AGENTS.md.
 
 STRICT QUALITY & SAFETY RULES:
 - Quality bar: Be selective! If the conversation is just casual Q&A, one-off lookup, or has no reusable workflow/pattern/correction, set "hasValue": false and "proposals": [].
-- Never duplicate an already installed skill or suggest a previously rejected idea.
+- Never duplicate an already installed skill as a brand-new skill; if improving an existing one, use "kind": "update_skill" with its exact name.
+- Never suggest a previously rejected idea.
 - Never include API keys, passwords, tokens, or personal credentials in any proposal.
 - Recommend the best scope for each skill:
   - "workspace": specific to this workspace/project ("${workspace}")
@@ -299,7 +328,7 @@ STRICT QUALITY & SAFETY RULES:
   - "global": broadly reusable utility skill for all users
 - Propose at most 2 high-value items (prefer 1 strong proposal over 2 weak ones).
 - Write "summary", "title", "description", "rationale" in Traditional Chinese (matching the user's language if Chinese, or English if purely English).
-- For "kind": "skill", the "content" field MUST be a complete SKILL.md starting with YAML frontmatter:
+- For "kind": "skill" or "update_skill", the "content" field MUST be a complete SKILL.md starting with YAML frontmatter:
 ---
 name: kebab-case-skill-name
 description: Clear trigger-oriented description
@@ -317,7 +346,7 @@ triggers:
   "summary": "string",
   "proposals": [
     {
-      "kind": "skill" | "rule",
+      "kind": "skill" | "update_skill" | "rule",
       "name": "kebab-case-name",
       "title": "Human-readable title",
       "description": "Concise 1-sentence description",
@@ -331,7 +360,7 @@ triggers:
 
   const userPromptParts = [
     `Current Workspace: ${workspace}`,
-    existingSkillSummary ? `\nAlready Installed Skills (DO NOT DUPLICATE):\n${existingSkillSummary}` : "",
+    existingSkillSummary ? `\nAlready Installed Skills (DO NOT DUPLICATE; use "update_skill" only if genuinely improving one):\n${existingSkillSummary}` : "",
     rejectedSummary ? `\nPreviously Rejected Ideas (DO NOT PROPOSE AGAIN):\n${rejectedSummary}` : "",
     userHint && userHint.trim() ? `\nUser Focus Hint:\n${userHint.trim()}` : "",
     `\nConversation Transcript to Analyze:\n${transcript}`,
@@ -355,16 +384,35 @@ triggers:
     .filter((p) => p && typeof p.name === "string" && typeof p.content === "string" && p.content.trim())
     .slice(0, 3)
     .map((p, idx) => {
-      const kind: ProposalKind = p.kind === "rule" ? "rule" : "skill";
-      const scope: SkillScope =
-        p.recommendedScope === "global" || p.recommendedScope === "user" || p.recommendedScope === "workspace"
-          ? p.recommendedScope
-          : "workspace";
       const cleanName = String(p.name)
         .trim()
         .toLowerCase()
         .replace(/[^a-z0-9_-]+/g, "-")
         .replace(/^-+|-+$/g, "") || `learned-skill-${Date.now()}-${idx}`;
+
+      const existingMeta = existingSkillMap.get(cleanName);
+      let kind: ProposalKind =
+        p.kind === "rule" ? "rule" : p.kind === "update_skill" || (p.kind !== "rule" && existingMeta) ? "update_skill" : "skill";
+
+      let existingContent: string | undefined;
+      let existingScope: SkillScope | undefined;
+      if (kind === "update_skill") {
+        const fetched = globalSkillManager.getSkillContent(cleanName, workspace, userNumber);
+        if (fetched) {
+          existingContent = fetched;
+          existingScope = existingMeta?.scope;
+        } else {
+          // If target skill doesn't actually exist, treat as a new skill
+          kind = "skill";
+        }
+      }
+
+      const scope: SkillScope =
+        existingScope ||
+        (p.recommendedScope === "global" || p.recommendedScope === "user" || p.recommendedScope === "workspace"
+          ? p.recommendedScope
+          : "workspace");
+
       return {
         id: `prop-${Date.now()}-${idx}`,
         kind,
@@ -375,6 +423,8 @@ triggers:
         triggers: Array.isArray(p.triggers) ? p.triggers.map((t: any) => String(t).trim()).filter(Boolean) : [],
         rationale: String(p.rationale || "").trim(),
         content: String(p.content).trim(),
+        existingContent,
+        existingScope,
       };
     });
 
