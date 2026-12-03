@@ -47,6 +47,13 @@ import {
 import { DocumentManager } from "./documents/document-manager.js";
 import { globalSkillManager } from "./skills/skill-manager.js";
 import {
+  extractSkillProposals,
+  readReviewHistory,
+  recordReviewDecision,
+  removeRejectedEntry,
+  appendRuleToAgentsMd,
+} from "./skills/skill-extractor.js";
+import {
   getUsers,
   saveUsers,
   toSafeUser,
@@ -1218,6 +1225,137 @@ app.post("/api/skills/scope", requireAuth, (req, res) => {
       filePath: result.filePath,
       workspace,
     });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 3c-2. Human-Triggered Skill Extraction & Approval Endpoints
+app.post("/api/skills/extract", requireAuth, async (req, res) => {
+  try {
+    const { userNumber } = getAuthContext(req);
+    const {
+      workspace = "default",
+      mode = "current",
+      messages = [],
+      userHint = "",
+    } = req.body || {};
+
+    const result = await extractSkillProposals({
+      workspace: String(workspace),
+      userNumber,
+      mode: mode === "workspace_recent" ? "workspace_recent" : "current",
+      messages: Array.isArray(messages) ? messages : [],
+      userHint: typeof userHint === "string" ? userHint : "",
+      config,
+    });
+
+    const history = readReviewHistory(String(workspace), userNumber);
+    res.json({
+      success: true,
+      ...result,
+      history,
+    });
+  } catch (err: any) {
+    console.error("[SkillExtractor] Failed to extract skills:", err);
+    res.status(500).json({ success: false, error: err.message || "Skill extraction failed." });
+  }
+});
+
+app.get("/api/skills/review-history", requireAuth, (req, res) => {
+  try {
+    const { userNumber } = getAuthContext(req);
+    const workspace = String(req.query.workspace || "default");
+    const history = readReviewHistory(workspace, userNumber);
+    res.json({ success: true, history, workspace });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post("/api/skills/review-decision", requireAuth, (req, res) => {
+  try {
+    const { userNumber } = getAuthContext(req);
+    const {
+      workspace = "default",
+      id = `prop-${Date.now()}`,
+      kind = "skill",
+      name,
+      title,
+      scope = "workspace",
+      content = "",
+      rationale = "",
+      decision,
+    } = req.body || {};
+
+    if (!name || !["accepted", "rejected"].includes(decision)) {
+      return res.status(400).json({
+        success: false,
+        error: "Name and valid decision ('accepted' | 'rejected') are required.",
+      });
+    }
+
+    const validScope: "workspace" | "user" | "global" =
+      scope === "global" || scope === "user" || scope === "workspace" ? scope : "workspace";
+    const validKind: "skill" | "rule" = kind === "rule" ? "rule" : "skill";
+
+    let filePath: string | undefined;
+
+    if (decision === "accepted") {
+      if (!content || !String(content).trim()) {
+        return res.status(400).json({ success: false, error: "Content is required to approve and save." });
+      }
+      if (validKind === "rule") {
+        const ruleRes = appendRuleToAgentsMd(String(title || name), String(content));
+        if (!ruleRes.success) {
+          return res.status(500).json({ success: false, error: ruleRes.error || "Failed to append rule to AGENTS.md" });
+        }
+        filePath = ruleRes.filePath;
+      } else {
+        const saveRes = globalSkillManager.saveSkill(
+          String(name),
+          String(content),
+          validScope,
+          String(workspace),
+          userNumber
+        );
+        if (!saveRes.success) {
+          return res.status(400).json({ success: false, error: saveRes.error || "Failed to save skill" });
+        }
+        filePath = saveRes.filePath;
+      }
+    }
+
+    const history = recordReviewDecision(String(workspace), userNumber, {
+      id: String(id),
+      name: String(name),
+      title: String(title || name),
+      kind: validKind,
+      scope: validKind === "skill" ? validScope : undefined,
+      decision,
+      rationale: rationale ? String(rationale) : undefined,
+    });
+
+    res.json({
+      success: true,
+      decision,
+      kind: validKind,
+      name,
+      scope: validScope,
+      filePath,
+      history,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post("/api/skills/review-history/clear-rejected", requireAuth, (req, res) => {
+  try {
+    const { userNumber } = getAuthContext(req);
+    const { workspace = "default", id } = req.body || {};
+    const history = removeRejectedEntry(String(workspace), userNumber, id ? String(id) : undefined);
+    res.json({ success: true, history });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
