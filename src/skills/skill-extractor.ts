@@ -254,22 +254,84 @@ function formatCurrentMessagesTranscript(messages: ChatTurnInput[], userOnly: bo
 }
 
 /**
- * Extract JSON object from LLM response (handles ```json code blocks)
+ * Repair common LLM JSON glitches: unescaped newlines/tabs inside string literals and trailing commas.
  */
-function parseJsonFromLlm(raw: string): any {
-  const trimmed = raw.trim();
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fenced ? fenced[1].trim() : trimmed;
-  try {
-    return JSON.parse(candidate);
-  } catch {
-    const firstBrace = candidate.indexOf("{");
-    const lastBrace = candidate.lastIndexOf("}");
-    if (firstBrace !== -1 && lastBrace > firstBrace) {
-      return JSON.parse(candidate.slice(firstBrace, lastBrace + 1));
+function repairLlmJson(input: string): string {
+  // 1. Escape raw newlines/carriage returns/tabs inside double-quoted JSON strings
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (inString) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+      } else if (ch === "\\") {
+        out += ch;
+        escaped = true;
+      } else if (ch === '"') {
+        out += ch;
+        inString = false;
+      } else if (ch === "\n") {
+        out += "\\n";
+      } else if (ch === "\r") {
+        out += "\\r";
+      } else if (ch === "\t") {
+        out += "\\t";
+      } else {
+        out += ch;
+      }
+    } else {
+      if (ch === '"') {
+        inString = true;
+      }
+      out += ch;
     }
-    throw new Error("LLM did not return valid JSON for skill extraction.");
   }
+  // 2. Remove trailing commas before } or ]
+  return out.replace(/,\s*([}\]])/g, "$1");
+}
+
+/**
+ * Extract JSON object from LLM response robustly:
+ * - Strips <think>...</think> reasoning blocks
+ * - Strips only outer ```json ... ``` fences (never truncated by inner markdown code blocks)
+ * - Falls back to outermost { ... } slice and JSON repair for unescaped newlines/trailing commas
+ */
+export function parseJsonFromLlm(raw: string): any {
+  const withoutThink = raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .replace(/^[\s\S]*?<\/think>/i, "")
+    .trim();
+
+  // Strip only outer leading/trailing code fence so inner ``` blocks inside SKILL.md don't truncate the JSON
+  let candidate = withoutThink;
+  if (/^```(?:json)?\s*\r?\n/i.test(candidate)) {
+    candidate = candidate.replace(/^```(?:json)?\s*\r?\n/i, "");
+    candidate = candidate.replace(/\r?\n```\s*$/, "").trim();
+  }
+
+  const attempts: string[] = [candidate];
+  const firstBrace = candidate.indexOf("{");
+  const lastBrace = candidate.lastIndexOf("}");
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    const sliced = candidate.slice(firstBrace, lastBrace + 1);
+    if (sliced !== candidate) attempts.push(sliced);
+  }
+
+  for (const text of attempts) {
+    try {
+      return JSON.parse(text);
+    } catch {
+      try {
+        return JSON.parse(repairLlmJson(text));
+      } catch {}
+    }
+  }
+
+  console.warn("[SkillExtractor] Failed to parse LLM JSON output. Raw preview:", raw.slice(0, 600));
+  throw new Error("LLM did not return valid JSON for skill extraction.");
 }
 
 /**
